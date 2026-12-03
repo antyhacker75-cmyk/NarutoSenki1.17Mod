@@ -33,6 +33,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install Android SDK and NDK
         shell: bash
@@ -96,7 +98,6 @@ jobs:
             ls -lh "lib/$abi"
           done
 
-          # The old extracted APK's armeabi library is not a valid substitute.
           rm -rf lib/armeabi
 
       - name: Validate 1.17 APK content

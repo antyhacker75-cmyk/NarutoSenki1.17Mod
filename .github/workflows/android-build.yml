@@ -1,0 +1,118 @@
+name: Naruto Senki 1.17 Mod APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Package and sign APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;35.0.0'
+
+      - name: Validate extracted APK contents
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for item in AndroidManifest.xml classes.dex resources.arsc assets lib res; do
+            if [ ! -e "$item" ]; then
+              echo "::error::Required APK content is missing: $item"
+              exit 1
+            fi
+          done
+
+          if ! find lib -type f -name '*.so' -print -quit | grep -q .; then
+            echo "::error::No native .so libraries were found under lib/"
+            exit 1
+          fi
+
+          echo "Native libraries found:"
+          find lib -type f -name '*.so' -print
+
+          if [ -d lib/armeabi ] && [ ! -d lib/armeabi-v7a ] && [ ! -d lib/arm64-v8a ]; then
+            echo "::warning::Only legacy armeabi native libraries are present. This workflow cannot create ARMv7 or ARM64 libraries from a compiled .so."
+          fi
+
+      - name: Package APK contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+
+          # Repackage the already-compiled Android resources and game assets.
+          # Original META-INF signatures are intentionally excluded; the APK is re-signed below.
+          zip -X -r -9 build/naruto-senki-1.17-unsigned.apk \
+            AndroidManifest.xml classes.dex resources.arsc assets lib res
+
+          test -s build/naruto-senki-1.17-unsigned.apk
+
+      - name: Inspect package metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          "$AAPT" dump badging build/naruto-senki-1.17-unsigned.apk | tee build/package-info.txt
+
+          echo "Native ABI directories:"
+          find lib -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tee build/native-abis.txt
+
+      - name: Align and sign APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/naruto-senki-debug.keystore" \
+            -storepass android -keypass android \
+            -alias naruto-senki -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Naruto Senki CI,O=Build,C=US"
+
+          "$TOOLS/zipalign" -f -p 4 \
+            build/naruto-senki-1.17-unsigned.apk \
+            build/naruto-senki-1.17-aligned.apk
+
+          "$TOOLS/apksigner" sign \
+            --ks "$RUNNER_TEMP/naruto-senki-debug.keystore" \
+            --ks-key-alias naruto-senki \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out build/NarutoSenki-1.17Mod-debug.apk \
+            build/naruto-senki-1.17-aligned.apk
+
+          "$TOOLS/apksigner" verify --verbose build/NarutoSenki-1.17Mod-debug.apk
+          "$TOOLS/aapt" dump badging build/NarutoSenki-1.17Mod-debug.apk > build/final-package-info.txt
+          sha256sum build/NarutoSenki-1.17Mod-debug.apk | tee build/SHA256SUMS.txt
+
+      - name: Upload APK and build report
+        uses: actions/upload-artifact@v4
+        with:
+          name: NarutoSenki-1.17Mod-debug
+          path: |
+            build/NarutoSenki-1.17Mod-debug.apk
+            build/package-info.txt
+            build/final-package-info.txt
+            build/native-abis.txt
+            build/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
